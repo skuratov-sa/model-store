@@ -88,11 +88,16 @@ internal class CurrentGiveawayAdminContract(
         "winnersCount":1,"rules":"rules","homeText":"home"}$extra}"""
     fun snapshot(id: Long) = jdbc.queryForMap("SELECT * FROM product WHERE id=?", id)
     fun schema(moment: String) {
-        val rows = jdbc.queryForList("SELECT installed_rank,version,description,checksum,success FROM flyway_schema_history ORDER BY installed_rank")
-        assertEquals(30, rows.size, "Fresh schema must include V1.29 and all accepted migrations")
-        assertTrue(rows.all { it["success"] == true })
-        assertTrue(rows.any { it["version"] == "1.29" })
+        val rows = jdbc.queryForList("SELECT installed_rank,version,description,type,script,checksum,success FROM flyway_schema_history ORDER BY installed_rank")
         println("22.1 $moment Flyway manifest=$rows")
+        assertEquals(34, rows.size, "Fresh schema must include SQL V1.29 and Java V1.30–V1.33")
+        assertTrue(rows.all { it["success"] == true })
+        assertEquals(30, rows.count { it["type"] == "SQL" && it["checksum"] != null })
+        assertEquals(1, rows.count { it["version"] == "1.29" && it["type"] == "SQL" && it["checksum"] == 666162279 })
+        for (version in listOf("1.30", "1.31", "1.32", "1.33")) {
+            assertEquals(1, rows.count { it["version"] == version && it["type"] == "JDBC" && it["checksum"] == null },
+                "Java migration $version must have exactly one successful JDBC row with null checksum")
+        }
     }
 
     fun revokedAccessMatrix() {

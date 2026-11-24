@@ -1,4 +1,93 @@
-# 22.1 implementation and fresh audit report — 18.11.2026
+# 22.1 report — continuation 24.11.2026; earlier implementation/audit retained
+
+## Continuation 24.11.2026 — current base and exact correction scope
+
+Coordinator authorized a focused follow-up after the completed combined-root failure. The previous branch `codex/migration-22-1-current-admin` and commit `7477c997fd4cbb439916eb92755f8dc050a5e204` remain preserved. `git cherry master HEAD` reported that patch already included in master through `53a8de800bbd6739fe055b411c79dfe33e30bb15`; no scoped-file difference existed between the old commit and updated master. From a clean worktree created a new continuation branch `codex/migration-22-1-lock-observation` at exact local master `c42803bd6fe335cccc4068ec8d75d8d8bdcbb6f4`. No fetch, pull, reset, clean or history rewrite.
+
+The completed combined-root run `combined-53a8de8-01` is historical evidence: exit1,41 tests in8 classes,40 passed, sole failure `action first keeps participant lock across dictionary then product and product only waits()` at awaitBlocked line383, expected Lock but null. The failure arose at line356 while observing the separately captured revoker PID waiting for the action's participant lock. Existing PID, full normalized SQL and expected blocker conditions had matched, but wait_event_type had not. This is consistent with diagnostic fields and live lock-manager state being sampled at different instants; it is not proof of a production authorization failure, nor a successful Lock observation. Combined test text matches old commit after CRLF/LF normalization. Preserve its failed XML, summary and exit; do not relabel that41-test run green.
+
+Correction is test-only: awaitBlocked keeps exact expected PID, complete normalized SQL, blocker and Lock requirement, polls within the same10-second bound when the wait event is null/other, and returns only when every condition agrees. Success still asserts Lock and logs it; timeout fails with the last matching observation. The20ms pause remains a polling interval, never evidence of blocking. Production has no diagnosed defect and is unchanged.
+
+The agreed twelve-file scope remains in force. This continuation edits only:
+
+- `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminAuthorizationTest.kt`: the focused observer correction.
+- `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminContract.kt`: exact schema expectations and manifest type/script fields for current Java migrations.
+- `src/test/kotlin/com/model_store/modern/media/image/command/OrderImageEvidenceIntegrationTest.kt`: only exact schema expectations; other fixtures/assertions untouched.
+- This report. No production, shared/identity, Java, migration, keys, configuration or general plan changes.
+
+The new base adds Java BaseJavaMigration V1.30–V1.33. Current inventory has now been confirmed on freshly migrated private PostgreSQL:34 successful rows, comprising30 SQL migrations with non-null checksums and one JDBC/null-checksum row for each exact version1.30/1.31/1.32/1.33; existing SQL V1.29 checksum666162279 remains required and passed. Source identity and new raw evidence are kept separate under `build/migration-22-1/resume-2026-11-24` and uniquely named resume run directories. Older sections below describe their original18.11 source and30-row schema only, not the current base.
+
+Only compile/own9/media4 and the corresponding current-base JAR legacy/modern check were authorized for the implementation stage. A separate context-step then confirmed real compression command/counter were unavailable. Coordinator subsequently separately assigned the fresh audit recorded below. Local fix commit, master update and checkbox are still not authorized by that audit instruction.
+
+### Completed continuation checks and preserved failures
+
+All runs used installed Temurin JDK21, offline/no-daemon, one Gradle worker, quoted JVM heap1536m/metaspace512m and quoted in-process Kotlin property. Both fixture paths were in JAVA_TOOL_OPTIONS; own contexts and child processes suppress application/security/web/HTTP DEBUG logging. Private PostgreSQL and mock/local S3/SMTP only. No previous30-row or JAR evidence is relabelled as current verification.
+
+| New evidence run | Observed completed exit | XML tests / failures / errors / skipped | Meaning |
+| --- | ---: | --- | --- |
+| `resume-compile-01` | 1 | no runtime tests | Diagnostic lastObservation variable initially used Map<String,Any>; JDBC returned Map<String,Any?>. Compiler failure retained unchanged. Fixed only that nullable diagnostic type. |
+| `resume-compile-02` | 0 | no runtime tests | Successful compilation after the focused correction. |
+| `resume-own-media-01` | 0 | 13 / 0 / 0 / 0 | Own authorization/HTTP/concurrency9 and existing media integration4 on the new base. |
+| `resume-bootjar-build-01` | 0 | no runtime tests | Current c42803bd executable JAR built, including Java V1.30–V1.33. |
+| `resume-actual-jar-01` | 0 | 1 / 0 / 0 / 0 | One new frozen executable, default legacy then modern, current schema and own HTTP contracts. |
+
+These are14 distinct test identities on the current base (own9 + media4 + actual JAR1), not13+old14+old132 or a new combined41 run. Historical root41 exit1 remains failed, and its completed XML/summary/exit/JAR identity are copied into the continuation evidence directory without modifying the original. No wide132 or41 repeat was performed. User changes to other order APIs/adult-card behavior are outside this focused verification.
+
+Before/after each run: exact HEAD, Git status/diff, a selected622 tracked-input SHA-256 manifest, observed completed exit and UTC timestamps. These622 are not the full638-file tracked src/build inventory: the sixteen-file gap is explicitly audited below. All recorded subset comparisons have zero drift. Final own/media and actual-JAR recorded input manifests match exactly. Production diff against current local master is empty. There are only four working-file changes: the three explicitly listed test files and this report.
+
+Fresh own XML has18 schema snapshots and41 exact PID/full-SQL/blocker observations, each successfully requiring `wait_event_type=Lock`. One matching PID/SQL/blocker sample had an intermediate non-Lock/null wait state and was deferred by polling; successful proof was still obtained. No sleep was treated as causal evidence. Future results, expected HTTP status/body and update counts remain mandatory; timeout/deadlock/lock error is not accepted as success.
+
+Fresh schema records (also checked in the media integration test):
+
+| Installed rank | Version | Type | Checksum | Success |
+| ---: | --- | --- | --- | --- |
+| 30 | 1.29 | SQL | 666162279 | true |
+| 31 | 1.30 | JDBC | null | true |
+| 32 | 1.31 | JDBC | null | true |
+| 33 | 1.32 | JDBC | null | true |
+| 34 | 1.33 | JDBC | null | true |
+
+The other29 SQL rows also retain non-null checksums and success=true. Full manifests include script names and all34 rows; no >= assertion, SQL/checksum or migration source modification.
+
+Current frozen JAR: `build/migration-22-1/frozen-14997129953032474579/giveaway221.jar`.
+
+SHA-256: `596bb01e588d169beb9b1d68319c153414f3ee05ba58ac0a5b9752794586c515`.
+
+Matches the current built JAR after execution, distinct from previous root/18.11 artifacts. Default-legacy PID43056 and modern PID14160 completed; both observed stopped. Fresh child logs remain with that frozen snapshot. Actual-JAR XML has four additional before/after34-row schema snapshots. This validates the exercised bean graphs and HTTP scenarios, not load/production or every user-added order branch.
+
+Original295 implementation hashes and93 audit hashes all still match (zero mismatches). New raw run logs, XML/binary/HTML results, source snapshots and original completed failures are preserved separately. Continuation metadata: `resume-2026-11-24/{completed-runs,jar-verification,lock-verification,old-artifact-verification,privacy-scan}.json` and `final-source-sha256.txt`, plus a separate continuation artifact hash index. Privacy scan:76 new/copied runtime text log/XML/HTML/TXT artifacts, zero literal short `eyJ` matches; no sensitive match text printed, no user RSA resource opened/copied/hashed. Production/config/Java/schema/keys and plan remain unmodified.
+
+Implementation continuation complete; sole heavy slot released. No commit was created on this continuation branch. The separate context-step and subsequently assigned fresh audit are documented below; do not inherit18.11 commit authorization for this new delta.
+
+### Separately assigned fresh audit of the 24.11 correction
+
+Freshly reread/reviewed all four changed files and their actual diff against c42803bd, independently checked raw XML/exits/schema/causal records and frozen JAR identity, and rechecked backup/privacy evidence. No unresolved code defect was found; no test/production code was changed during this audit and no builds/PG/JAR runs were repeated. Only this report was corrected to make input-manifest coverage precise. This is a new self-audit/read of the current correction, not renaming the implementation stage or claiming independent review.
+
+- **Observer causality:** the SQL WHERE requires the pre-known waiter PID and expected blocker; full normalized SQL must match. A non-Lock/null wait event increments the diagnostic counter and continues bounded polling. Return still requires/asserts Lock. Ten-second deadline throws AssertionError rather than passing. Future.get outcomes, HTTP200/403 contracts, revoker update count1, final giveaway winners count4 and executor termination remain unchanged. Reading the raw records confirmed all41 observations have the expected blocker in the returned blocker array and wait_event_type=Lock. Exactly one intermediate sample was deferred before successful proof; its counter is evidence of polling, while the later complete PID/SQL/blocker/Lock sample is the causal proof. The current log does not identify whether that deferred event was null or another non-Lock value; the historical root XML specifically showed null.
+- **Schema:** freshly parsed all22 raw manifests (own18, actual JAR4). Each contains exactly34 rows, all34 success=true,30 SQL rows with non-null checksums, exact SQL V1.29/checksum666162279 and one JDBC/null-checksum successful row for each version1.30–1.33. Existing media assertions require the same exact successful row counts/versions, with no weakening to >=. Java/Flyway/config/key resources are unchanged against base; other media assertions/fixtures are unchanged.
+- **Execution identity:** raw XML independently confirms own9 + media4 and actual-JAR1, all zero failures/errors/skips and observed completed exit0. These are14 unique current-base test identities, with no repeat addition and no green broad132/41 claim. The earlier compile failure and root41 failure remain preserved. Final own/media and JAR selected622 input snapshots match. Current and frozen executable hash is `596bb01e588d169beb9b1d68319c153414f3ee05ba58ac0a5b9752794586c515`; raw XML records both default-legacy and modern completion using that same frozen path. No current failure is being hidden by historical audit passes.
+- **Privacy and backups:** existing295 implementation,93 audit and108 continuation artifact hash entries all revalidated with zero mismatches. Runtime/test logging remains explicit WARN for application/security/web/HTTP, token-bearing login/issuance bodies are not printed, fixture keys are local/generated, and no real root RSA file was opened or hashed. Fresh literal-short-eyJ scan of79 runtime/audit text artifacts found zero matches. No production/sibling scope or user-file changes; index remains empty.
+
+#### Manifest coverage finding: historical622 versus tracked638
+
+The before/after hash list was produced by the old runner's selected Java/Kotlin/SQL/build paths. It **omits16 tracked inputs** from the full current638-file src/build inventory. This is an evidence-coverage limitation, corrected in this report rather than silently replacing old manifests. The omitted inputs are:
+
+- Gradle wrapper4: `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`, `gradle/wrapper/gradle-wrapper.properties`.
+- Runtime configuration4: `src/main/resources/application.yml`, `application-legacy.yml`, `application-modern.yml`, `logback-spring.xml` in the same resources directory.
+- HTML templates2: `src/main/resources/templates/email-template.html`, `password-reset-template.html` in the same templates directory.
+- Main testdata2: `src/main/resources/testdata/V1.3__init_test_data.sql` and `src/main/resources/testdata/system/Снимок экрана 2026-03-15 103419.png`.
+- Test configuration/data2: `src/test/resources/application-test.yml`, `src/test/resources/db/testdata/V999__testdata.sql`.
+- **Only the two tracked TEST RSA fixtures:** `src/test/resources/keys/test_private_key.pem`, `src/test/resources/keys/test_public_key.pem`. These are not user/root RSA resources. No other key-like path was admitted to the audit inventory.
+
+All16 now match base c42803bd by normalized Git blob hash, and have ordinary tracked H flags (not assume-unchanged/skip-worktree). Across all ten original before/after status/diff captures for the five continuation runs, none of these16 was changed; captures list only the four authorized working files. Current tracked diff likewise contains only those four and no production/config/Java/migration/key changes. The recorded622 already includes the new Java migrations and order source. This provides bounded support that the targeted scenarios ran on unchanged baseline configuration/resources while the three changed test sources are covered directly by before/after hashes.
+
+It is **not** a historical before/after byte hash for the16, does not exclude hypothetical transient modifications between captures, and does not attest ignored/untracked build inputs or real root keyfiles. Therefore the older622 fingerprint is not described as complete build/runtime input coverage. Its unchanged captured-source claim remains valid, with this explicit boundary. Broader reproducibility requires coordinator's planned clean-checkout combined verification with the complete638 inputs captured before/after and no user ignored RSA; this audit does not substitute for that run.
+
+A full638-file manifest was newly generated **only during this after-run audit**, with its own current UTC timestamp: `resume-2026-11-24/fresh-audit/audit-after-run-full638-sha256.txt`. It is never labelled before-run. Key-content hashing was restricted to the two tracked test fixtures; user/root RSA was not read or hashed. This manifest and current base comparisons are supplemental audit observations, not retroactive runtime snapshots.
+
+Fresh audit sources: `fresh-audit/{excluded16-vs-base-now,historical-before-after-status-diff-review,41-causal-records-reviewed,22-schema-snapshots-reviewed,fresh-evidence-review,xml-exit-review,preserved-artifacts-review,fresh-privacy-review}.json`, after-run inventory/timestamp and a separate fresh-audit hash index, all under `build/migration-22-1/resume-2026-11-24`. Original108 continuation entries and all prior artifacts remain unchanged. No additional targeted run was needed because no executable/assertion code changed and the observed defect was in manifest completeness wording, not the passing scenario behavior.
+
+Fresh audit complete, with the manifest limitation explicitly retained. Heavy slot remains released. Stop pending separate local fix commit; no commit/master/checkbox/push/deploy operation in this audit.
 
 ## Base and authorized file/entry-point manifest (recorded before implementation)
 
@@ -195,7 +284,7 @@ Audit outputs: `build/migration-22-1/audit/{source-review,verification-summary,c
 
 Audit conclusion: the identified evidence weaknesses are corrected and fresh minimal checks pass. No remaining defect found in the audited22.1 scope. This is a same-agent fresh self-audit, not an independent reviewer, full-suite, mixed-writer, load or production validation. Heavy slot released; stop pending separate local-commit authorization.
 
-## Source SHA-256 manifest
+## Historical 18.11 source SHA-256 manifest (retained)
 
 Only the eleven scoped production/test source files are hashed below; report excluded to avoid self-reference. The initial ten-source scope was extended solely by the specifically approved existing media test. This is source provenance, separate from the runtime evidence above.
 - `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/api/AdminGiveawayController.kt` — `f654d4c41ac46b4cacf00d01f6ba4f6e240734a730bf8e6eff29260fdc4a2fa7`
@@ -209,3 +298,18 @@ Only the eleven scoped production/test source files are hashed below; report exc
 - `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminBootJarTest.kt` — `fdadf0432c148a4756b78d15a6d8394a303bf6662153ff689f98dce5e4d85b8e`
 - `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminContract.kt` — `667803aa64277ee3863b96607ca5c7845edacbb1be28a4a9a98025d0aec98c67`
 - `src/test/kotlin/com/model_store/modern/media/image/command/OrderImageEvidenceIntegrationTest.kt` — `77748cec3ffe1b45023a90d2709bd5e344363752dc6a7f429dd9722801cc55de`
+
+## Current 24.11 scoped source SHA-256 manifest
+
+Eleven scoped source files; report excluded to avoid self-reference. The selected622-input identity is retained in original before/after manifests; the complete638 inventory exists only as an explicitly after-run fresh-audit snapshot. Historical18.11 values above remain unchanged.
+- `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/api/AdminGiveawayController.kt` — `f654d4c41ac46b4cacf00d01f6ba4f6e240734a730bf8e6eff29260fdc4a2fa7`
+- `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/application/AdminGiveaways.kt` — `c3b7d849066dee22b17459b29fb7c6e44fa75e735ebbfaa3bdd1465cc27e48b1`
+- `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/application/CreateGiveaway.kt` — `4d70b655064a5ad473ce30e3c5728e9bcdcd06539887d478f4342788d73223ef`
+- `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/application/GiveawayAdminAccess.kt` — `e58d879e8f0b916a88a662979dae4ebd50f0ee44069760eadb1d734df5d5fe98`
+- `src/main/kotlin/com/model_store/modern/catalog/giveaway/admin/application/UpdateGiveawayProduct.kt` — `9a1a2c459213c4ab886c4a08e71eaf54bf359acc6626f8c0c2de120f8aa6eafb`
+- `src/main/kotlin/com/model_store/modern/catalog/product/command/api/ProductCommandController.kt` — `96f284c8fbb51d2c7ecccf259c25c3c8fee1750541e8e1b92750a326753d970b`
+- `src/main/kotlin/com/model_store/modern/catalog/product/command/application/ProductCommands.kt` — `b189cbe01328d1843be65471531e0b7e5c99094a6ae27b7682d71ff856381f26`
+- `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminAuthorizationTest.kt` — `e5df9abe4d42b4367a1fbe5d8da924b89fcc1ad0e227c8c4749604112dfb720b`
+- `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminBootJarTest.kt` — `fdadf0432c148a4756b78d15a6d8394a303bf6662153ff689f98dce5e4d85b8e`
+- `src/test/kotlin/com/model_store/modern/catalog/giveaway/admin/CurrentGiveawayAdminContract.kt` — `da4e32a870daf7e623a604a56186517d3a894906e82d4eb1fd5cde00929402ff`
+- `src/test/kotlin/com/model_store/modern/media/image/command/OrderImageEvidenceIntegrationTest.kt` — `6aba722906a8a0b7db39b891226a3befce6eba008bf4e938a63fa5bdba07f4a6`

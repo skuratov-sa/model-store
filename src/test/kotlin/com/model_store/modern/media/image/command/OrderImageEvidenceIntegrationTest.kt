@@ -75,10 +75,17 @@ class OrderImageEvidenceIntegrationTest {
         assertEquals(ids.first(), jdbc.queryForObject(
             "SELECT image_payment_proof_id FROM \"order\" WHERE id=?", Long::class.java, order))
         verifyNoInteractions(s3, mail)
-        assertEquals(30, jdbc.queryForObject(
+        assertEquals(34, jdbc.queryForObject(
             "SELECT count(*) FROM flyway_schema_history WHERE success AND version IS NOT NULL", Int::class.java))
         assertEquals(1, jdbc.queryForObject(
             "SELECT count(*) FROM flyway_schema_history WHERE success AND version='1.29' AND checksum=666162279", Int::class.java))
+        assertEquals(30, jdbc.queryForObject(
+            "SELECT count(*) FROM flyway_schema_history WHERE success AND type='SQL' AND checksum IS NOT NULL", Int::class.java))
+        for (version in listOf("1.30", "1.31", "1.32", "1.33")) {
+            assertEquals(1, jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE success AND version=? AND type='JDBC' AND checksum IS NULL",
+                Int::class.java, version))
+        }
     }
 
     @Test

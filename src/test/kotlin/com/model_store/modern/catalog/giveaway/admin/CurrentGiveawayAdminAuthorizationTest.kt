@@ -372,21 +372,32 @@ class CurrentGiveawayAdminAuthorizationTest {
 
     private fun awaitBlocked(expectedPid: Int, blocker: Int, expectedSql: String) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        var intermediateWaitSamples = 0
+        var lastObservation: Map<String, Any?>? = null
         while (System.nanoTime() < deadline) {
             val rows = jdbc.queryForList("""SELECT pid,query,wait_event_type,
                 pg_blocking_pids(pid)::text AS blockers FROM pg_stat_activity
                 WHERE pid=? AND ?=ANY(pg_blocking_pids(pid))""", expectedPid, blocker)
             if (rows.size == 1 && normalizeSql(rows.single()["query"].toString()) == normalizeSql(expectedSql)) {
                 val row = rows.single()
+                lastObservation = row
+                // Activity fields and live lock-manager diagnostics may be observed at different
+                // instants. A matching PID/SQL/blocker with a transient null wait event is not yet
+                // our proof: keep polling until every required condition agrees in one sample.
+                if (row["wait_event_type"] != "Lock") {
+                    intermediateWaitSamples++
+                    Thread.sleep(20)
+                    continue
+                }
                 assertEquals(expectedPid, (row["pid"] as Number).toInt())
                 assertEquals(normalizeSql(expectedSql), normalizeSql(row["query"].toString()))
                 assertEquals("Lock", row["wait_event_type"])
-                println("22.1 exact PostgreSQL blocker=$blocker expected-waiter=$expectedPid SQL=${row["query"]} blockers=${row["blockers"]}")
+                println("22.1 exact PostgreSQL blocker=$blocker expected-waiter=$expectedPid SQL=${row["query"]} blockers=${row["blockers"]} wait_event_type=${row["wait_event_type"]} intermediate_wait_samples=$intermediateWaitSamples")
                 return
             }
             Thread.sleep(20)
         }
-        throw AssertionError("Expected PostgreSQL PID=$expectedPid did not block on PID=$blocker SQL=$expectedSql")
+        throw AssertionError("Expected PostgreSQL PID=$expectedPid did not block on PID=$blocker SQL=$expectedSql with wait_event_type=Lock; last=$lastObservation")
     }
     private fun normalizeSql(sql: String) = sql.trim().replace(Regex("\\s+"), " ")
     private fun catalogState(owner: Long) = listOf(
