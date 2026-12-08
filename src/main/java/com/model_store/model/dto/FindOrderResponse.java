@@ -1,5 +1,6 @@
 package com.model_store.model.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.model_store.model.constant.OrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
@@ -12,6 +13,8 @@ import java.util.List;
 public class FindOrderResponse {
     private Long orderId;
     private OrderCalculation calculation;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private PromoCodeDtos.OrderSnapshot promotion;
     private String deliveryCarrier;
     private String deliveryAddress;
     private Long termsVersion;

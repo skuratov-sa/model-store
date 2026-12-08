@@ -6,6 +6,8 @@ import com.model_store.model.dto.CloseOrderRequest;
 import com.model_store.model.dto.CreateOrderRequest;
 import com.model_store.model.dto.FindOrderResponse;
 import com.model_store.model.dto.GetRequiredODataOrderDto;
+import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
+import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -13,6 +15,10 @@ import java.util.List;
 
 public interface OrderService {
     Mono<List<Long>> createOrders(List<CreateOrderRequest> request, Long participantId);
+
+    Mono<List<Long>> createOrders(List<CreateOrderRequest> request, Long participantId, String promoCode);
+
+    Mono<PreviewResponse> previewPromotion(PreviewRequest request, Long participantId);
 
     /**
      * Предоплата товара

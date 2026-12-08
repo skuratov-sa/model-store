@@ -69,8 +69,18 @@ public class OrderTermsService {
         return order.getPrepaymentAmount() != null && order.getPrepaymentAmount() > 0;
     }
 
+    static boolean isPaidPromoOrder(Order order) {
+        if (order.getPromoCodeId() == null) return false;
+        BigDecimal remaining = calculation(order).remainingAmount();
+        return remaining != null && remaining.signum() == 0;
+    }
+
     static FindOrderResponse enrich(Order order, FindOrderResponse response, Long buyerId) {
         response.setCalculation(calculation(order));
+        if (order.getPromoCode() != null) {
+            response.setPromotion(new PromoCodeDtos.OrderSnapshot(
+                    order.getPromoCode(), order.getOriginalGoodsAmount(), order.getPromoDiscountAmount()));
+        }
         response.setDeliveryCarrier(order.getDeliveryCarrier());
         response.setDeliveryAddress(order.getDeliveryAddress());
         response.setTermsVersion(order.getTermsVersion());
@@ -129,6 +139,9 @@ public class OrderTermsService {
             before.put("carrier", o.getDeliveryCarrier()); before.put("address", o.getDeliveryAddress());
             before.put("deliveryAmount", o.getDeliveryAmount()); before.put("version", o.getTermsVersion());
             o.setDeliveryCarrier(request.carrier()); o.setDeliveryAddress(request.address()); o.setDeliveryAmount(next);
+            if (o.getStatus() == OrderStatus.AWAITING_PAYMENT && isPaidPromoOrder(o)) {
+                o.setStatus(OrderStatus.ASSEMBLING);
+            }
             o.setTermsVersion(o.getTermsVersion() + 1);
             return save(o, actor, "DELIVERY_CHANGED", Map.of("before", before, "after", request));
         });
@@ -168,8 +181,11 @@ public class OrderTermsService {
                 if (paid == null || paid.compareTo(o.getConfirmedPaidAmount()) < 0) return invalid();
                 o.setConfirmedPaidAmount(paid);
             }
-            o.setStatus(approve ? (prepayment ? OrderStatus.AWAITING_PAYMENT : OrderStatus.ASSEMBLING)
-                    : (prepayment ? OrderStatus.AWAITING_PREPAYMENT : OrderStatus.AWAITING_PAYMENT));
+            if (approve) {
+                o.setStatus(prepayment && !isPaidPromoOrder(o) ? OrderStatus.AWAITING_PAYMENT : OrderStatus.ASSEMBLING);
+            } else {
+                o.setStatus(prepayment ? OrderStatus.AWAITING_PREPAYMENT : OrderStatus.AWAITING_PAYMENT);
+            }
             o.setComment(request.reason()); o.setTermsVersion(o.getTermsVersion() + 1);
             Map<String,Object> event = new LinkedHashMap<>();
             event.put("request", request); event.put("imageId", o.getImagePaymentProofId());

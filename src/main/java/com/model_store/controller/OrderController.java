@@ -7,9 +7,12 @@ import com.model_store.model.dto.CreateOrderRequest;
 import com.model_store.model.dto.FindOrderResponse;
 import com.model_store.model.dto.GetRequiredODataOrderDto;
 import com.model_store.model.dto.OrderCaseDetail;
+import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
+import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 import com.model_store.service.JwtService;
 import com.model_store.service.OrderService;
 import com.model_store.service.impl.OrderCaseService;
+import com.model_store.service.impl.PromoCodeService;
 import com.model_store.repository.ParticipantRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -71,9 +74,17 @@ public class OrderController {
 
     @Operation(summary = "1.Создать новый заказ")
     @PostMapping("/BOOKED")
-    public Mono<List<Long>> createOrder(@RequestHeader("Authorization") String authorizationHeader, @RequestBody List<CreateOrderRequest> requests) {
+    public Mono<List<Long>> createOrder(@RequestHeader("Authorization") String authorizationHeader,
+                                      @RequestHeader(name = PromoCodeService.HEADER, required = false) String promoCode,
+                                      @RequestBody List<CreateOrderRequest> requests) {
         Long participantId = jwtService.getIdByAccessToken(authorizationHeader);
-        return orderService.createOrders(requests, participantId);
+        return orderService.createOrders(requests, participantId, promoCode);
+    }
+
+    @PostMapping("/promo/preview")
+    public Mono<PreviewResponse> previewPromotion(@RequestHeader("Authorization") String authorizationHeader,
+                                                  @RequestBody PreviewRequest request) {
+        return orderService.previewPromotion(request, jwtService.getIdByAccessToken(authorizationHeader));
     }
 
     @Operation(summary = "2.Продавец подтверждает заказ/предзаказ")

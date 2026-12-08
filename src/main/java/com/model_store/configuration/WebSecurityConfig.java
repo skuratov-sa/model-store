@@ -119,7 +119,7 @@ public class WebSecurityConfig {
                         .pathMatchers("/images", "/images/default", "/images/metadata", "/dictionary", "/regions").permitAll()
                         .pathMatchers(HttpMethod.GET, "/categories", "/product/*", "/giveaways/active", "/giveaways/products/*").permitAll()
                         .pathMatchers(HttpMethod.POST, "/participant", "/products/names/find", "/participants/find").permitAll()
-                        .pathMatchers("/admin/actions/**").hasAuthority("SCOPE_ADMIN")
+                        .pathMatchers("/admin/actions/**", "/admin/promocodes", "/admin/promocodes/**").hasAuthority("SCOPE_ADMIN")
                         .anyExchange().authenticated()
                 ).oauth2ResourceServer(oauth2 ->
                         oauth2.jwt(jwt -> jwt.jwtDecoder(jwtDecoder).jwtAuthenticationConverter(jwtAuthenticationConverter()))

@@ -61,6 +61,7 @@ public interface OrderRepository extends ReactiveCrudRepository<Order, Long> {
             """)
     Mono<Boolean> existsActiveStockReservation(Long productId);
 
+    @Query("SELECT * FROM \"order\" WHERE seller_id = :sellerId")
     Flux<Order> findBySellerId(Long sellerId);
 
     @Query("""

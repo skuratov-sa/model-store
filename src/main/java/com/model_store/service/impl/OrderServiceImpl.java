@@ -6,6 +6,7 @@ import com.model_store.model.base.Address;
 import com.model_store.model.base.Order;
 import com.model_store.model.base.Product;
 import com.model_store.model.base.Transfer;
+import com.model_store.model.constant.Currency;
 import com.model_store.model.constant.ImageTag;
 import com.model_store.model.constant.OrderStatus;
 import com.model_store.model.constant.ProductStatus;
@@ -14,6 +15,8 @@ import com.model_store.model.dto.CreateOrderRequest;
 import com.model_store.model.dto.FindOrderResponse;
 import com.model_store.model.dto.GetRequiredODataOrderDto;
 import com.model_store.model.dto.ProductDto;
+import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
+import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 import com.model_store.repository.OrderCaseRepository;
 import com.model_store.repository.OrderRepository;
 import com.model_store.repository.ReviewRepository;
@@ -32,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,11 +45,13 @@ import java.util.stream.Collectors;
 import static com.model_store.exception.constant.ErrorCode.COUNT_INVALID;
 import static com.model_store.exception.constant.ErrorCode.INVALID_ADDRESS;
 import static com.model_store.exception.constant.ErrorCode.INVALID_TRANSFER;
+import static com.model_store.exception.constant.ErrorCode.ORDER_PAYMENT_INVALID;
 import static com.model_store.exception.constant.ErrorCode.OUT_OF_STOCK;
 import static com.model_store.exception.constant.ErrorCode.OWN_PRODUCT_ORDER_FORBIDDEN;
 import static com.model_store.exception.constant.ErrorCode.PARTICIPANT_NOT_FOUND;
 import static com.model_store.exception.constant.ErrorCode.PRODUCT_NOT_FOUND;
 import static com.model_store.exception.constant.ErrorCode.TRANSFER_NOT_FOUND;
+import static com.model_store.model.constant.OrderStatus.ASSEMBLING;
 import static com.model_store.model.constant.OrderStatus.AWAITING_PAYMENT;
 import static com.model_store.model.constant.OrderStatus.AWAITING_PREPAYMENT;
 import static com.model_store.model.constant.OrderStatus.AWAITING_PREPAYMENT_APPROVAL;
@@ -74,6 +80,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderMapper orderMapper;
     private final ImageService imageService;
     private final BasketService basketService;
+    private final PromoCodeService promoCodes;
 
     @Override
     public Mono<GetRequiredODataOrderDto> getRequiredDataForCreateOrder(Long participantId, Long productId) {
@@ -93,19 +100,62 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public Mono<List<Long>> createOrders(List<CreateOrderRequest> requests, Long participantId) {
+        return createOrders(requests, participantId, null);
+    }
+
+    @Override
+    @Transactional
+    public Mono<List<Long>> createOrders(List<CreateOrderRequest> requests, Long participantId, String promoCode) {
         if (requests == null || requests.isEmpty() || requests.stream().anyMatch(r -> r == null
                 || r.getProductId() == null || r.getCount() == null || r.getCount() <= 0))
             return Mono.error(ApiErrors.badRequest(COUNT_INVALID,"Укажите товары и положительное количество"));
         log.info("Creating {} order(s) for participantId={}", requests.size(), participantId);
-        Map<Long, CreateOrderRequest> merged = mergeRequests(requests);
-
-        return Flux.fromIterable(merged.entrySet().stream()
-                        .sorted(Map.Entry.comparingByKey())
-                        .map(Map.Entry::getValue)
-                        .toList())
-                .concatMap(req -> createOrder(req, participantId))
+        List<CreateOrderRequest> merged = mergeRequests(requests).entrySet().stream()
+                .sorted(Map.Entry.comparingByKey()).map(Map.Entry::getValue).toList();
+        Flux<Long> booking = promoCode == null || promoCode.isBlank()
+                ? Flux.fromIterable(merged).concatMap(req -> createOrder(req, participantId))
+                : bookWithPromo(merged, participantId, promoCode);
+        return booking
                 .collectList()
                 .doOnSuccess(ids -> log.info("Created orders: ids={}, participantId={}", ids, participantId));
+    }
+
+    private Flux<Long> bookWithPromo(List<CreateOrderRequest> requests, Long participantId, String code) {
+        return Flux.fromIterable(requests)
+                .concatMap(request -> productForBooking(request, participantId)
+                        .map(product -> new BookingLine(request, pricedLine(product, request.getCount()))))
+                .collectList()
+                .flatMapMany(lines -> promoCodes.forPurchase(code, true).flatMapMany(promo -> {
+                    var discount = PromoDiscount.calculate(promo, lines.stream().map(BookingLine::productLine).toList());
+                    return Flux.fromIterable(lines).concatMap(line -> createOrderAndUpdateProduct(
+                            line.productLine().product(), line.request(), participantId, discount));
+                }));
+    }
+
+    @Override
+    public Mono<PreviewResponse> previewPromotion(PreviewRequest request, Long participantId) {
+        if (request.items() == null || request.items().isEmpty() || request.items().stream().anyMatch(item ->
+                item == null || item.productId() == null || item.count() == null || item.count() <= 0)) {
+            return Mono.error(ApiErrors.badRequest(COUNT_INVALID, "Укажите товары и положительное количество"));
+        }
+        Map<Long, Integer> counts = request.items().stream().collect(Collectors.toMap(
+                item -> item.productId(), item -> item.count(), OrderServiceImpl::mergeCount));
+        return Flux.fromStream(() -> counts.entrySet().stream().sorted(Map.Entry.comparingByKey()))
+                .concatMap(line -> productService.findActualProduct(line.getKey())
+                        .switchIfEmpty(Mono.error(ApiErrors.notFound(PRODUCT_NOT_FOUND, "Товар не найден")))
+                        .flatMap(product -> validateCreateOrder(product, line.getValue(), participantId)
+                                .then(Mono.fromSupplier(() -> pricedLine(product, line.getValue())))))
+                .collectList()
+                .flatMap(lines -> promoCodes.forPurchase(request.code(), false)
+                        .map(promo -> PromoDiscount.calculate(promo, lines).preview(lines)));
+    }
+
+    private record BookingLine(CreateOrderRequest request, PromoDiscount.ProductLine productLine) {}
+
+    private static PromoDiscount.ProductLine pricedLine(Product product, int count) {
+        validateProductCurrency(product);
+        return new PromoDiscount.ProductLine(product, count,
+                OrderTermsService.catalogAmount(product.getPrice(), count));
     }
 
     private Map<Long, CreateOrderRequest> mergeRequests(List<CreateOrderRequest> requests) {
@@ -142,6 +192,11 @@ public class OrderServiceImpl implements OrderService {
 
 
     protected Mono<Long> createOrder(CreateOrderRequest request, Long participantId) {
+        return productForBooking(request, participantId)
+                .flatMap(product -> createOrderAndUpdateProduct(product, request, participantId, null));
+    }
+
+    private Mono<Product> productForBooking(CreateOrderRequest request, Long participantId) {
         log.debug("Creating order: productId={}, participantId={}, count={}", request.getProductId(), participantId, request.getCount());
         return productService.findActualProductForUpdate(request.getProductId())
                 .switchIfEmpty(Mono.error(ApiErrors.notFound(PRODUCT_NOT_FOUND, "Товар не найден")))
@@ -149,13 +204,18 @@ public class OrderServiceImpl implements OrderService {
                         validateCreateOrderRequest(request, participantId, product)
                                 .then(validateCreateOrder(product, request.getCount(), participantId))
                                 .thenReturn(product)
-                )
-                .flatMap(product -> createOrderAndUpdateProduct(product, request, participantId));
+                );
     }
 
-    protected Mono<Long> createOrderAndUpdateProduct(Product product, CreateOrderRequest request, Long participantId) {
-        if (product.getCurrency() == null || product.getCurrency() == com.model_store.model.constant.Currency.CREATE)
-            return Mono.error(ApiErrors.badRequest(com.model_store.exception.constant.ErrorCode.ORDER_PAYMENT_INVALID,"Укажите валюту товара"));
+    private static void validateProductCurrency(Product product) {
+        if (product.getCurrency() == null || product.getCurrency() == Currency.CREATE) {
+            throw ApiErrors.badRequest(ORDER_PAYMENT_INVALID, "Укажите валюту товара");
+        }
+    }
+
+    private Mono<Long> createOrderAndUpdateProduct(Product product, CreateOrderRequest request, Long participantId,
+                                                  PromoDiscount discount) {
+        validateProductCurrency(product);
         var prepayment = PURCHASABLE.equals(product.getAvailability())
                 ? 0F : Optional.ofNullable(product.getPrepaymentAmount()).orElse(0F);
 
@@ -166,13 +226,17 @@ public class OrderServiceImpl implements OrderService {
         order.setPricingKnown(true);
         order.setStockReserved(PURCHASABLE.equals(product.getAvailability()) && nonNull(product.getCount()));
         order.setGoodsAmount(OrderTermsService.catalogAmount(product.getPrice(), request.getCount()));
-        order.setConfirmedPaidAmount(java.math.BigDecimal.ZERO.setScale(2));
+        order.setConfirmedPaidAmount(BigDecimal.ZERO.setScale(2));
         order.setPlannedPrepaymentAmount(OrderTermsService.catalogAmount(prepayment, request.getCount()));
         order.setDeliveryCarrier(request.getDeliveryCarrier());
         order.setDeliveryAddress(request.getDeliveryAddress());
         order.setSellerId(product.getParticipantId());
         order.setCustomerId(participantId);
         order.setTotalPrice((product.getPrice() - prepayment) * request.getCount());
+        if (discount != null) {
+            BigDecimal share = discount.shares().get(product.getId());
+            if (share != null) applyDiscount(order, discount, share);
+        }
         order.setProductName(product.getName());
         order.setProductUnitPrice(product.getPrice());
         order.setProductCurrency(product.getCurrency());
@@ -191,10 +255,22 @@ public class OrderServiceImpl implements OrderService {
             return saveOrder.map(Order::getId);
         }
 
-        order.setPrepaymentAmount(prepayment * request.getCount());
         return saveOrder.map(Order::getId);
     }
 
+    private static void applyDiscount(Order order, PromoDiscount discount, BigDecimal share) {
+        BigDecimal original = order.getGoodsAmount();
+        BigDecimal goods = original.subtract(share);
+        BigDecimal prepayment = order.getPlannedPrepaymentAmount().min(goods);
+        order.setPromoCodeId(discount.promo().getId());
+        order.setPromoCode(discount.promo().getCode());
+        order.setOriginalGoodsAmount(original);
+        order.setPromoDiscountAmount(share);
+        order.setGoodsAmount(goods);
+        order.setPlannedPrepaymentAmount(prepayment);
+        order.setPrepaymentAmount(prepayment.floatValue());
+        order.setTotalPrice(goods.subtract(prepayment).floatValue());
+    }
     private Mono<Void> snapshotLegacyDelivery(Order order, CreateOrderRequest request) {
         if (request.getDeliveryCarrier() != null) return Mono.empty();
         return Mono.zip(transferService.findById(request.getTransferId()), addressService.findById(request.getAddressId()))
@@ -213,8 +289,13 @@ public class OrderServiceImpl implements OrderService {
         return orderRepository.findByIdForUpdate(orderId)
                 .filter(order -> order.getStatus().equals(BOOKED) && order.getSellerId().equals(participantId))
                 .switchIfEmpty(Mono.error(new IllegalArgumentException("Нельзя выполнить операцию с данными условиями")))
-                .flatMap(order -> persistTransition(order,
-                        OrderTermsService.expectsPrepayment(order) ? AWAITING_PREPAYMENT : AWAITING_PAYMENT, comment))
+                .flatMap(order -> {
+                    if (OrderTermsService.isPaidPromoOrder(order)) {
+                        return persistTransition(order, ASSEMBLING, comment);
+                    }
+                    return persistTransition(order,
+                            OrderTermsService.expectsPrepayment(order) ? AWAITING_PREPAYMENT : AWAITING_PAYMENT, comment);
+                })
                 .doOnSuccess(id -> log.debug("Order agreed: orderId={}", id));
     }
 

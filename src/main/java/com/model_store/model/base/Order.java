@@ -28,6 +28,10 @@ public class Order {
     private String deliveryCarrier;
     private String deliveryAddress;
     private java.math.BigDecimal goodsAmount;
+    private Long promoCodeId;
+    private String promoCode;
+    private java.math.BigDecimal originalGoodsAmount;
+    private java.math.BigDecimal promoDiscountAmount;
     private java.math.BigDecimal plannedPrepaymentAmount;
     private java.math.BigDecimal deliveryAmount;
     private java.math.BigDecimal confirmedPaidAmount;
