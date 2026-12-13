@@ -9,7 +9,7 @@ import reactor.core.publisher.Mono;
 
 @Component
 @RequiredArgsConstructor
-class OrderStockRestoration {
+public class OrderStockRestoration {
     private final ProductService products;
 
     Mono<Void> restore(Order order) {

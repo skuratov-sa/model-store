@@ -69,17 +69,23 @@ public class OrderTermsService {
         return order.getPrepaymentAmount() != null && order.getPrepaymentAmount() > 0;
     }
 
-    static boolean isPaidPromoOrder(Order order) {
-        if (order.getPromoCodeId() == null) return false;
+    static boolean isFullyCovered(Order order) {
         BigDecimal remaining = calculation(order).remainingAmount();
         return remaining != null && remaining.signum() == 0;
+    }
+
+    static boolean isFreeOrder(Order order) {
+        BigDecimal total = calculation(order).totalAmount();
+        return total != null && total.signum() == 0
+                && order.getConfirmedPaidAmount() != null && order.getConfirmedPaidAmount().signum() == 0;
     }
 
     static FindOrderResponse enrich(Order order, FindOrderResponse response, Long buyerId) {
         response.setCalculation(calculation(order));
         if (order.getPromoCode() != null) {
             response.setPromotion(new PromoCodeDtos.OrderSnapshot(
-                    order.getPromoCode(), order.getOriginalGoodsAmount(), order.getPromoDiscountAmount()));
+                    order.getPromoCode(), order.getOriginalGoodsAmount(), order.getPromoDiscountAmount(),
+                    order.getPromoCheckoutId()));
         }
         response.setDeliveryCarrier(order.getDeliveryCarrier());
         response.setDeliveryAddress(order.getDeliveryAddress());
@@ -101,6 +107,7 @@ public class OrderTermsService {
     }
 
     public static boolean cancellable(Order o) {
+        if (o.getStatus() == OrderStatus.ASSEMBLING && isFreeOrder(o)) return true;
         return (o.getStatus() == OrderStatus.BOOKED && (!Boolean.TRUE.equals(o.getPricingKnown())
                 || (o.getConfirmedPaidAmount() != null && o.getConfirmedPaidAmount().signum() == 0))) || (Boolean.TRUE.equals(o.getPricingKnown())
                 && o.getConfirmedPaidAmount() != null && o.getConfirmedPaidAmount().signum() == 0
@@ -139,9 +146,7 @@ public class OrderTermsService {
             before.put("carrier", o.getDeliveryCarrier()); before.put("address", o.getDeliveryAddress());
             before.put("deliveryAmount", o.getDeliveryAmount()); before.put("version", o.getTermsVersion());
             o.setDeliveryCarrier(request.carrier()); o.setDeliveryAddress(request.address()); o.setDeliveryAmount(next);
-            if (o.getStatus() == OrderStatus.AWAITING_PAYMENT && isPaidPromoOrder(o)) {
-                o.setStatus(OrderStatus.ASSEMBLING);
-            }
+            advanceCoveredBalance(o);
             o.setTermsVersion(o.getTermsVersion() + 1);
             return save(o, actor, "DELIVERY_CHANGED", Map.of("before", before, "after", request));
         });
@@ -150,8 +155,9 @@ public class OrderTermsService {
     @Transactional
     public Mono<Long> submit(Long id, Long buyer, OrderPaymentRequest request, boolean prepayment) {
         return locked(id, buyer, request.expectedVersion(), false).flatMap(o -> {
+            BigDecimal remaining = calculation(o).remainingAmount();
             if (o.getStatus() != (prepayment ? OrderStatus.AWAITING_PREPAYMENT : OrderStatus.AWAITING_PAYMENT)
-                    || request.imageId() == null || (!prepayment && calculation(o).totalAmount() == null)
+                    || request.imageId() == null || (!prepayment && (remaining == null || remaining.signum() <= 0))
                     || (prepayment && (o.getPlannedPrepaymentAmount() == null || o.getPlannedPrepaymentAmount().signum() <= 0))) return invalid();
             o.setImagePaymentProofId(request.imageId());
             o.setStatus(prepayment ? OrderStatus.AWAITING_PREPAYMENT_APPROVAL : OrderStatus.AWAITING_PAYMENT_APPROVAL);
@@ -182,9 +188,10 @@ public class OrderTermsService {
                 o.setConfirmedPaidAmount(paid);
             }
             if (approve) {
-                o.setStatus(prepayment && !isPaidPromoOrder(o) ? OrderStatus.AWAITING_PAYMENT : OrderStatus.ASSEMBLING);
+                o.setStatus(prepayment && !isFullyCovered(o) ? OrderStatus.AWAITING_PAYMENT : OrderStatus.ASSEMBLING);
             } else {
                 o.setStatus(prepayment ? OrderStatus.AWAITING_PREPAYMENT : OrderStatus.AWAITING_PAYMENT);
+                advanceCoveredBalance(o);
             }
             o.setComment(request.reason()); o.setTermsVersion(o.getTermsVersion() + 1);
             Map<String,Object> event = new LinkedHashMap<>();
@@ -246,6 +253,7 @@ public class OrderTermsService {
                 o.setGoodsAmount(goods); o.setConfirmedPaidAmount(paid); o.setPlannedPrepaymentAmount(planned);
                 o.setDeliveryCarrier(request.carrier()); o.setDeliveryAddress(request.address()); o.setDeliveryAmount(delivery);
                 o.setPricingKnown(true); o.setTermsVersion(o.getTermsVersion()+1);
+                advanceCoveredBalance(o);
                 return cases.findOpenByOrderId(id).hasElement().flatMap(open -> open
                     ? Mono.error(ApiErrors.alreadyExist(ErrorCode.ORDER_CASE_ALREADY_OPEN,"По заказу открыто обращение"))
                     : save(o,actor,"LEGACY_RECONCILED",request));
@@ -257,6 +265,12 @@ public class OrderTermsService {
             .switchIfEmpty(Mono.error(ApiErrors.forbidden(ErrorCode.ACCESS_DENIED, "Нет доступа к заказу")))
             .flatMapMany(o -> db.sql("SELECT id, actor_id, kind, payload, created_at FROM order_terms_event WHERE order_id=:id ORDER BY id")
                 .bind("id",id).fetch().all());
+    }
+
+    private static void advanceCoveredBalance(Order order) {
+        if (order.getStatus() == OrderStatus.AWAITING_PAYMENT && isFullyCovered(order)) {
+            order.setStatus(OrderStatus.ASSEMBLING);
+        }
     }
 
     private static <T> Mono<T> invalid() {

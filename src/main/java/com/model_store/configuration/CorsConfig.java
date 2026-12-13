@@ -1,6 +1,7 @@
 package com.model_store.configuration;
 
 import com.model_store.configuration.property.ApplicationProperties;
+import com.model_store.service.OrderService.CheckoutOptions;
 import com.model_store.service.impl.PromoCodeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
@@ -28,7 +29,7 @@ public class CorsConfig {
         }
         corsConfig.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         corsConfig.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With",
-                PromoCodeService.HEADER));
+                PromoCodeService.HEADER, CheckoutOptions.QUOTE_HEADER, CheckoutOptions.REQUEST_HEADER));
         corsConfig.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

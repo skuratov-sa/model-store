@@ -11,6 +11,7 @@ import com.model_store.service.ProductService
 import com.model_store.service.S3Service
 import com.model_store.service.impl.ImageServiceImpl
 import com.model_store.service.impl.OrderCaseService
+import com.model_store.service.impl.OrderStockRestoration
 import io.r2dbc.spi.ConnectionFactories
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import org.junit.jupiter.api.Assertions.*
@@ -102,7 +103,7 @@ class OrderImageEvidenceLegacyContractTest {
                 mock(ProductRepository::class.java), orders, client, mock(ApplicationProperties::class.java),
                 mock(S3ConfigurationProperties::class.java))
             val cases = OrderCaseService(orders, mock(OrderCaseRepository::class.java), images, proof,
-                mock(ProductService::class.java), participants, client)
+                OrderStockRestoration(mock(ProductService::class.java)), participants, client)
             action(Database(jdbc, proof, cases, TransactionalOperator.create(R2dbcTransactionManager(factory)), storage))
         }
     }

@@ -13,6 +13,7 @@ import org.springframework.data.annotation.ReadOnlyProperty;
 import org.springframework.data.relational.core.mapping.Table;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Data
 @Builder
@@ -32,6 +33,8 @@ public class Order {
     private String promoCode;
     private java.math.BigDecimal originalGoodsAmount;
     private java.math.BigDecimal promoDiscountAmount;
+    private UUID promoCheckoutId;
+    private java.math.BigDecimal promoMinGoodsAmount;
     private java.math.BigDecimal plannedPrepaymentAmount;
     private java.math.BigDecimal deliveryAmount;
     private java.math.BigDecimal confirmedPaidAmount;

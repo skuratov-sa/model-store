@@ -18,6 +18,7 @@ class SchedulingRuntimeIsolationTest {
             "com.model_store.scheduler.ImageCleanupScheduler",
             "com.model_store.scheduler.ProductCleanupScheduler",
         )
+        val orderExpiry = Class.forName("com.model_store.scheduler.OrderExpirationScheduler")
         BootJarSmokeServices().use { services ->
             for (profile in listOf("", "legacy", "modern")) {
                 EmbeddedPostgres.builder().setPGStartupWait(Duration.ofSeconds(30)).start().use { postgres ->
@@ -42,12 +43,14 @@ class SchedulingRuntimeIsolationTest {
                         if (profile == "modern") {
                             assertTrue(jobs.none { it in legacyClasses }, jobs.toString())
                             legacyClasses.forEach { assertTrue(context.getBeansOfType(Class.forName(it)).isEmpty(), it) }
+                            assertTrue(context.getBeansOfType(orderExpiry).isEmpty())
                             assertTrue(context.containsBean("modernSchedulingConfiguration"))
                             assertEquals(List(3) { "com.model_store.modern.shared.scheduling.infrastructure.MaintenanceSchedulers" }, jobs)
                             assertFalse(context.containsBean("legacyRuntimeConfiguration"))
                         } else {
-                            assertEquals(legacyClasses, jobs.toSet())
-                            assertEquals(3, jobs.size, "No duplicate registration in $profile")
+                            assertTrue(jobs.containsAll(legacyClasses), jobs.toString())
+                            assertEquals(1, context.getBeansOfType(orderExpiry).size)
+                            assertEquals(4, jobs.size, "No duplicate registration in $profile")
                             assertFalse(context.containsBean("modernSchedulingConfiguration"))
                             assertTrue(context.containsBean("legacyRuntimeConfiguration"))
                         }

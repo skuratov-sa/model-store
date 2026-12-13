@@ -4,7 +4,6 @@ import com.model_store.exception.ApiErrors;
 import com.model_store.model.base.Product;
 import com.model_store.model.base.PromoCode;
 import com.model_store.model.dto.PromoCodeDtos.PreviewLine;
-import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -19,7 +18,7 @@ record PromoDiscount(PromoCode promo, BigDecimal eligibleGoodsAmount, Map<Long, 
     private static final BigDecimal ZERO = new BigDecimal("0.00");
     private static final BigDecimal CENT = new BigDecimal("0.01");
 
-    record ProductLine(Product product, int count, BigDecimal goodsAmount) {}
+    record ProductLine(Product product, int count, BigDecimal goodsAmount, BigDecimal plannedPrepayment) {}
 
     private record Remainder(Long productId, BigDecimal value) {}
 
@@ -62,14 +61,13 @@ record PromoDiscount(PromoCode promo, BigDecimal eligibleGoodsAmount, Map<Long, 
         return new PromoDiscount(promo, base, Map.copyOf(shares));
     }
 
-    PreviewResponse preview(List<ProductLine> lines) {
-        var items = lines.stream().map(line -> {
+    static List<PreviewLine> previewLines(List<ProductLine> lines, PromoDiscount discount) {
+        Map<Long, BigDecimal> shares = discount == null ? Map.of() : discount.shares();
+        return lines.stream().map(line -> {
             Product product = line.product();
             BigDecimal amount = line.goodsAmount();
             BigDecimal share = shares.getOrDefault(product.getId(), ZERO);
             return new PreviewLine(product.getId(), line.count(), product.getCurrency(), amount, share, amount.subtract(share));
         }).toList();
-        return new PreviewResponse(promo.getCode(), promo.getSellerId(), promo.getCurrency(),
-                eligibleGoodsAmount, promo.getDiscountAmount(), items);
     }
 }

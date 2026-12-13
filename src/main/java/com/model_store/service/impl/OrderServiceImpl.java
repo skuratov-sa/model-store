@@ -1,5 +1,7 @@
 package com.model_store.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.model_store.exception.ApiErrors;
 import com.model_store.mapper.OrderMapper;
 import com.model_store.model.base.Address;
@@ -17,6 +19,7 @@ import com.model_store.model.dto.GetRequiredODataOrderDto;
 import com.model_store.model.dto.ProductDto;
 import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
 import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
+import com.model_store.repository.CheckoutRequestStore;
 import com.model_store.repository.OrderCaseRepository;
 import com.model_store.repository.OrderRepository;
 import com.model_store.repository.ReviewRepository;
@@ -31,21 +34,35 @@ import com.model_store.service.TransferService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.model_store.exception.constant.ErrorCode.COUNT_INVALID;
+import static com.model_store.exception.constant.ErrorCode.CHECKOUT_QUOTE_REQUIRED;
+import static com.model_store.exception.constant.ErrorCode.CHECKOUT_QUOTE_STALE;
+import static com.model_store.exception.constant.ErrorCode.CHECKOUT_REQUEST_KEY_CONFLICT;
+import static com.model_store.exception.constant.ErrorCode.CHECKOUT_REQUEST_KEY_REQUIRED;
 import static com.model_store.exception.constant.ErrorCode.INVALID_ADDRESS;
 import static com.model_store.exception.constant.ErrorCode.INVALID_TRANSFER;
 import static com.model_store.exception.constant.ErrorCode.ORDER_PAYMENT_INVALID;
+import static com.model_store.exception.constant.ErrorCode.ORDER_PROMO_GROUP_CANNOT_CANCEL;
+import static com.model_store.exception.constant.ErrorCode.ORDER_PROMO_GROUP_REQUIRED;
 import static com.model_store.exception.constant.ErrorCode.OUT_OF_STOCK;
 import static com.model_store.exception.constant.ErrorCode.OWN_PRODUCT_ORDER_FORBIDDEN;
 import static com.model_store.exception.constant.ErrorCode.PARTICIPANT_NOT_FOUND;
@@ -81,6 +98,8 @@ public class OrderServiceImpl implements OrderService {
     private final ImageService imageService;
     private final BasketService basketService;
     private final PromoCodeService promoCodes;
+    private final CheckoutRequestStore checkoutRequests;
+    private final ObjectMapper json;
 
     @Override
     public Mono<GetRequiredODataOrderDto> getRequiredDataForCreateOrder(Long participantId, Long productId) {
@@ -100,36 +119,73 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public Mono<List<Long>> createOrders(List<CreateOrderRequest> requests, Long participantId) {
-        return createOrders(requests, participantId, null);
+        return createOrders(requests, participantId, new CheckoutOptions(null, null, null));
     }
 
     @Override
-    @Transactional
-    public Mono<List<Long>> createOrders(List<CreateOrderRequest> requests, Long participantId, String promoCode) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<List<Long>> createOrders(List<CreateOrderRequest> requests, Long participantId, CheckoutOptions options) {
         if (requests == null || requests.isEmpty() || requests.stream().anyMatch(r -> r == null
                 || r.getProductId() == null || r.getCount() == null || r.getCount() <= 0))
             return Mono.error(ApiErrors.badRequest(COUNT_INVALID,"Укажите товары и положительное количество"));
         log.info("Creating {} order(s) for participantId={}", requests.size(), participantId);
         List<CreateOrderRequest> merged = mergeRequests(requests).entrySet().stream()
                 .sorted(Map.Entry.comparingByKey()).map(Map.Entry::getValue).toList();
-        Flux<Long> booking = promoCode == null || promoCode.isBlank()
+        String code = options.promoCode() == null || options.promoCode().isBlank()
+                ? null : options.promoCode().strip().toUpperCase(Locale.ROOT);
+        Mono<List<Long>> booking = Mono.defer(() -> (code == null && options.quote() == null
                 ? Flux.fromIterable(merged).concatMap(req -> createOrder(req, participantId))
-                : bookWithPromo(merged, participantId, promoCode);
-        return booking
-                .collectList()
+                : bookQuoted(merged, participantId, options, code)).collectList());
+        return withRequestKey(booking, merged, participantId, options, code)
                 .doOnSuccess(ids -> log.info("Created orders: ids={}, participantId={}", ids, participantId));
     }
 
-    private Flux<Long> bookWithPromo(List<CreateOrderRequest> requests, Long participantId, String code) {
+    private Mono<List<Long>> withRequestKey(Mono<List<Long>> booking, List<CreateOrderRequest> requests,
+                                            Long participantId, CheckoutOptions options, String code) {
+        UUID key = options.requestId();
+        if (key == null) {
+            return booking;
+        }
+        String fingerprint = fingerprint(Arrays.asList(code, options.quote(), requests));
+        return checkoutRequests.claim(participantId, key, fingerprint).flatMap(claimed -> {
+            if (claimed) {
+                return booking.flatMap(ids -> checkoutRequests.complete(participantId, key, ids));
+            }
+            return checkoutRequests.find(participantId, key).flatMap(saved -> {
+                if (!fingerprint.equals(saved.fingerprint())) {
+                    return Mono.error(ApiErrors.alreadyExist(CHECKOUT_REQUEST_KEY_CONFLICT,
+                            "Ключ оформления уже использован для другого запроса"));
+                }
+                return Mono.just(saved.orderIds());
+            });
+        });
+    }
+
+    private Flux<Long> bookQuoted(List<CreateOrderRequest> requests, Long participantId, CheckoutOptions options,
+                                  String code) {
         return Flux.fromIterable(requests)
                 .concatMap(request -> productForBooking(request, participantId)
                         .map(product -> new BookingLine(request, pricedLine(product, request.getCount()))))
                 .collectList()
-                .flatMapMany(lines -> promoCodes.forPurchase(code, true).flatMapMany(promo -> {
-                    var discount = PromoDiscount.calculate(promo, lines.stream().map(BookingLine::productLine).toList());
-                    return Flux.fromIterable(lines).concatMap(line -> createOrderAndUpdateProduct(
-                            line.productLine().product(), line.request(), participantId, discount));
-                }));
+                .flatMapMany(lines -> prepareCheckout(lines.stream().map(BookingLine::productLine).toList(),
+                        participantId, code, true).flatMapMany(checkout -> {
+                            if (options.quote() == null || options.quote().isBlank()) {
+                                return Flux.error(ApiErrors.badRequest(CHECKOUT_QUOTE_REQUIRED,
+                                        "Получите предпросмотр и передайте его quote"));
+                            }
+                            if (!checkout.response().quote().equals(options.quote())) {
+                                return Flux.error(ApiErrors.alreadyExist(CHECKOUT_QUOTE_STALE,
+                                        "Условия покупки изменились. Проверьте новый расчёт"));
+                            }
+                            if (options.requestId() == null) {
+                                return Flux.error(ApiErrors.badRequest(CHECKOUT_REQUEST_KEY_REQUIRED,
+                                        "Передайте ключ оформления Idempotency-Key"));
+                            }
+                            UUID promoCheckout = checkout.discount() == null ? null : UUID.randomUUID();
+                            return Flux.fromIterable(lines).concatMap(line -> createOrderAndUpdateProduct(
+                                    line.productLine().product(), line.request(), participantId,
+                                    checkout.discount(), promoCheckout));
+                        }));
     }
 
     @Override
@@ -146,16 +202,52 @@ public class OrderServiceImpl implements OrderService {
                         .flatMap(product -> validateCreateOrder(product, line.getValue(), participantId)
                                 .then(Mono.fromSupplier(() -> pricedLine(product, line.getValue())))))
                 .collectList()
-                .flatMap(lines -> promoCodes.forPurchase(request.code(), false)
-                        .map(promo -> PromoDiscount.calculate(promo, lines).preview(lines)));
+                .flatMap(lines -> prepareCheckout(lines, participantId, request.code(), false))
+                .map(CheckoutQuote::response);
     }
 
     private record BookingLine(CreateOrderRequest request, PromoDiscount.ProductLine productLine) {}
 
+    private record CheckoutQuote(PromoDiscount discount, PreviewResponse response) {}
+
+    private Mono<CheckoutQuote> prepareCheckout(List<PromoDiscount.ProductLine> lines, Long buyer, String code,
+                                                 boolean lock) {
+        if (code == null || code.isBlank()) {
+            return Mono.fromSupplier(() -> quote(lines, buyer, null));
+        }
+        return promoCodes.forPurchase(code, lock).map(promo -> quote(lines, buyer, PromoDiscount.calculate(promo, lines)));
+    }
+
+    private CheckoutQuote quote(List<PromoDiscount.ProductLine> lines, Long buyer, PromoDiscount discount) {
+        var items = PromoDiscount.previewLines(lines, discount);
+        var terms = lines.stream().map(line -> List.of(line.product().getId(), line.product().getParticipantId(),
+                line.product().getAvailability(), line.plannedPrepayment())).toList();
+        var promo = discount == null ? null : discount.promo();
+        String quote = fingerprint(Arrays.asList(buyer, promo == null ? null : promo.getId(), items, terms));
+        return new CheckoutQuote(discount, new PreviewResponse(promo == null ? null : promo.getCode(),
+                promo == null ? null : promo.getSellerId(), promo == null ? null : promo.getCurrency(),
+                discount == null ? null : discount.eligibleGoodsAmount(),
+                promo == null ? BigDecimal.ZERO.setScale(2) : promo.getDiscountAmount(), items, quote));
+    }
+
+    private String fingerprint(Object payload) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(payload)));
+        } catch (JsonProcessingException | NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("Не удалось сформировать контрольную сумму оформления", ex);
+        }
+    }
+
     private static PromoDiscount.ProductLine pricedLine(Product product, int count) {
         validateProductCurrency(product);
         return new PromoDiscount.ProductLine(product, count,
-                OrderTermsService.catalogAmount(product.getPrice(), count));
+                OrderTermsService.catalogAmount(product.getPrice(), count), plannedPrepayment(product, count));
+    }
+
+    private static BigDecimal plannedPrepayment(Product product, int count) {
+        float prepayment = PURCHASABLE.equals(product.getAvailability())
+                ? 0F : Optional.ofNullable(product.getPrepaymentAmount()).orElse(0F);
+        return OrderTermsService.catalogAmount(prepayment, count);
     }
 
     private Map<Long, CreateOrderRequest> mergeRequests(List<CreateOrderRequest> requests) {
@@ -193,7 +285,7 @@ public class OrderServiceImpl implements OrderService {
 
     protected Mono<Long> createOrder(CreateOrderRequest request, Long participantId) {
         return productForBooking(request, participantId)
-                .flatMap(product -> createOrderAndUpdateProduct(product, request, participantId, null));
+                .flatMap(product -> createOrderAndUpdateProduct(product, request, participantId, null, null));
     }
 
     private Mono<Product> productForBooking(CreateOrderRequest request, Long participantId) {
@@ -214,28 +306,27 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private Mono<Long> createOrderAndUpdateProduct(Product product, CreateOrderRequest request, Long participantId,
-                                                  PromoDiscount discount) {
+                                                  PromoDiscount discount, UUID promoCheckout) {
         validateProductCurrency(product);
-        var prepayment = PURCHASABLE.equals(product.getAvailability())
-                ? 0F : Optional.ofNullable(product.getPrepaymentAmount()).orElse(0F);
+        var prepayment = plannedPrepayment(product, request.getCount());
 
         Order order = orderMapper.toOrder(request);
         order.setStatus(BOOKED);
-        order.setPrepaymentAmount(prepayment * request.getCount());
+        order.setPrepaymentAmount(prepayment.floatValue());
         order.setTermsVersion(0L);
         order.setPricingKnown(true);
         order.setStockReserved(PURCHASABLE.equals(product.getAvailability()) && nonNull(product.getCount()));
         order.setGoodsAmount(OrderTermsService.catalogAmount(product.getPrice(), request.getCount()));
         order.setConfirmedPaidAmount(BigDecimal.ZERO.setScale(2));
-        order.setPlannedPrepaymentAmount(OrderTermsService.catalogAmount(prepayment, request.getCount()));
+        order.setPlannedPrepaymentAmount(prepayment);
         order.setDeliveryCarrier(request.getDeliveryCarrier());
         order.setDeliveryAddress(request.getDeliveryAddress());
         order.setSellerId(product.getParticipantId());
         order.setCustomerId(participantId);
-        order.setTotalPrice((product.getPrice() - prepayment) * request.getCount());
+        order.setTotalPrice(order.getGoodsAmount().subtract(prepayment).floatValue());
         if (discount != null) {
             BigDecimal share = discount.shares().get(product.getId());
-            if (share != null) applyDiscount(order, discount, share);
+            if (share != null) applyDiscount(order, discount, share, promoCheckout);
         }
         order.setProductName(product.getName());
         order.setProductUnitPrice(product.getPrice());
@@ -258,11 +349,13 @@ public class OrderServiceImpl implements OrderService {
         return saveOrder.map(Order::getId);
     }
 
-    private static void applyDiscount(Order order, PromoDiscount discount, BigDecimal share) {
+    private static void applyDiscount(Order order, PromoDiscount discount, BigDecimal share, UUID promoCheckout) {
         BigDecimal original = order.getGoodsAmount();
         BigDecimal goods = original.subtract(share);
         BigDecimal prepayment = order.getPlannedPrepaymentAmount().min(goods);
         order.setPromoCodeId(discount.promo().getId());
+        order.setPromoCheckoutId(promoCheckout);
+        order.setPromoMinGoodsAmount(discount.promo().getMinGoodsAmount());
         order.setPromoCode(discount.promo().getCode());
         order.setOriginalGoodsAmount(original);
         order.setPromoDiscountAmount(share);
@@ -290,7 +383,7 @@ public class OrderServiceImpl implements OrderService {
                 .filter(order -> order.getStatus().equals(BOOKED) && order.getSellerId().equals(participantId))
                 .switchIfEmpty(Mono.error(new IllegalArgumentException("Нельзя выполнить операцию с данными условиями")))
                 .flatMap(order -> {
-                    if (OrderTermsService.isPaidPromoOrder(order)) {
+                    if (OrderTermsService.isFullyCovered(order)) {
                         return persistTransition(order, ASSEMBLING, comment);
                     }
                     return persistTransition(order,
@@ -405,17 +498,61 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public Mono<Long> closureOrder(Long orderId, CloseOrderRequest request, Long participantId) {
         log.info("Order closure requested: orderId={}, participantId={}", orderId, participantId);
-        return orderRepository.findByIdForUpdate(orderId)
-                .filter(order -> List.of(order.getSellerId(), order.getCustomerId()).contains(participantId))
-                .filter(order -> OrderTermsService.cancellable(order) && (order.getStatus() == BOOKED || participantId.equals(order.getCustomerId())))
-                .flatMap(order -> orderCaseRepository.findOpenByOrderId(orderId).hasElement().flatMap(open -> open ? Mono.error(ApiErrors.alreadyExist(com.model_store.exception.constant.ErrorCode.ORDER_CASE_ALREADY_OPEN, "По заказу открыто обращение")) : Mono.just(order)))
-                .switchIfEmpty(Mono.error(new IllegalArgumentException("Нельзя выполнить операцию с данными условиями")))
-                .flatMap(order -> guardedTransition(order, OrderStatus.CANCELLED, request.getComment())
-                        .then(stockRestoration.restore(order))
-                        .thenReturn(order.getId()))
+        return orderRepository.findPromoCheckoutId(orderId)
+                .flatMap(group -> cancelPromoOrders(group, orderId, request, participantId))
+                .switchIfEmpty(Mono.defer(() -> {
+                    if (request.isCancelPromoGroup()) {
+                        return Mono.error(ApiErrors.alreadyExist(ORDER_PROMO_GROUP_CANNOT_CANCEL,
+                                "У заказа нет группы промокода"));
+                    }
+                    return orderRepository.findByIdForUpdate(orderId)
+                            .filter(order -> canClose(order, participantId))
+                            .switchIfEmpty(invalidClosure())
+                            .flatMap(order -> cancelOrder(order, request.getComment()).thenReturn(order.getId()));
+                }))
                 .doOnSuccess(id -> log.info("Order cancelled: orderId={}", id));
     }
 
+    private Mono<Long> cancelPromoOrders(UUID group, Long orderId, CloseOrderRequest request, Long actor) {
+        return orderRepository.lockActivePromoCheckout(group).collectList().flatMap(orders -> {
+            Order target = orders.stream().filter(order -> order.getId().equals(orderId)).findFirst().orElse(null);
+            if (target == null || !canClose(target, actor)) {
+                return invalidClosure();
+            }
+            if (!request.isCancelPromoGroup()) {
+                BigDecimal retained = orders.stream().filter(order -> !order.getId().equals(orderId))
+                        .map(Order::getOriginalGoodsAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+                boolean hasRemaining = orders.size() > 1;
+                if (hasRemaining && retained.compareTo(target.getPromoMinGoodsAmount()) < 0) {
+                    return Mono.error(ApiErrors.alreadyExist(ORDER_PROMO_GROUP_REQUIRED,
+                            "После отмены сумма будет ниже порога. Отмените всю группу промокода или обратитесь в поддержку"));
+                }
+                return cancelOrder(target, request.getComment()).thenReturn(orderId);
+            }
+            if (orders.stream().anyMatch(order -> !canClose(order, actor) || order.getImagePaymentProofId() != null)) {
+                return Mono.error(ApiErrors.alreadyExist(ORDER_PROMO_GROUP_CANNOT_CANCEL,
+                        "В группе есть заказ с оплатой или заказ, который нельзя отменить. Обратитесь в поддержку"));
+            }
+            return Flux.fromIterable(orders.stream().sorted(Comparator.comparing(Order::getProductId)).toList())
+                    .concatMap(order -> cancelOrder(order, request.getComment())).then(Mono.just(orderId));
+        });
+    }
+
+    private static boolean canClose(Order order, Long actor) {
+        boolean buyer = actor.equals(order.getCustomerId());
+        boolean seller = actor.equals(order.getSellerId());
+        return OrderTermsService.cancellable(order) && (buyer
+                || (seller && (order.getStatus() == BOOKED || OrderTermsService.isFreeOrder(order)
+                        && order.getStatus() == ASSEMBLING)));
+    }
+
+    private static <T> Mono<T> invalidClosure() {
+        return Mono.error(new IllegalArgumentException("Нельзя выполнить операцию с данными условиями"));
+    }
+
+    private Mono<Void> cancelOrder(Order order, String comment) {
+        return guardedTransition(order, OrderStatus.CANCELLED, comment).then(stockRestoration.restore(order));
+    }
 
     @Override
     public Mono<Integer> findCompletedCountBySellerId(Long sellerId) {

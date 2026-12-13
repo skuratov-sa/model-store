@@ -12,12 +12,15 @@ import com.model_store.model.dto.PromoCodeDtos.AdminResponse;
 import com.model_store.model.dto.PromoCodeDtos.CreateRequest;
 import com.model_store.model.dto.PromoCodeDtos.PreviewItem;
 import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
+import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 import com.model_store.model.dto.PromoCodeDtos.StatusRequest;
 import com.model_store.repository.ImageRepository;
 import com.model_store.repository.OrderRepository;
 import com.model_store.repository.PromoCodeRepository;
 import com.model_store.service.IntegrationTest;
 import com.model_store.service.JwtService;
+import com.model_store.service.OrderService.CheckoutOptions;
+import com.model_store.scheduler.OrderExpirationScheduler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -26,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpMethod;
+import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import java.math.BigDecimal;
@@ -33,7 +37,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,6 +56,8 @@ class PromoCodeIntegrationTest extends IntegrationTest {
     @Autowired OrderRepository orders;
     @Autowired PromoCodeRepository codes;
     @Autowired ImageRepository images;
+    @Autowired OrderExpirationScheduler expiration;
+    @Autowired DatabaseClient db;
 
     private Participant buyer;
     private Participant seller;
@@ -270,6 +281,159 @@ class PromoCodeIntegrationTest extends IntegrationTest {
         setDelivery(id, sellerToken, BigDecimal.ZERO);
         confirmBooking(id, sellerToken);
         assertThat(orders.findById(id).block().getStatus()).isEqualTo(OrderStatus.ASSEMBLING);
+        cancel(id, false).expectStatus().isEqualTo(409).expectBody()
+                .jsonPath("$.code").isEqualTo("ORDER_PROMO_GROUP_REQUIRED");
+        long dispute = client.post().uri("/order/orders/" + id + "/DISPUTED?comment=Shipping")
+                .headers(h -> h.setBearerAuth(buyerToken)).exchange().expectStatus().isOk()
+                .expectBody(Long.class).returnResult().getResponseBody();
+        assertThat(orders.findById(id).block().getStatus()).isEqualTo(OrderStatus.DISPUTED);
+        client.post().uri("/admin/actions/order-cases/" + dispute + "/resolve?outcome=BUYER&comment=Resolved")
+                .headers(h -> h.setBearerAuth(adminToken)).exchange().expectStatus().isOk();
+        assertThat(orders.findById(id).block().getStatus()).isEqualTo(OrderStatus.FAILED);
+        assertStock(small, 10);
+    }
+
+    @Test
+    void concurrentRetriesReturnTheSameOrderAndOnlyReserveOnce() throws Exception {
+        var item = product(seller, 1000f, Currency.RUB);
+        UUID key = UUID.randomUUID();
+        var start = new CyclicBarrier(2);
+        Callable<List<Long>> send = () -> {
+            start.await(5, TimeUnit.SECONDS);
+            return ids(book(null, null, key, List.of(item)));
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var responses = pool.invokeAll(List.of(send, send), 20, TimeUnit.SECONDS);
+            var first = responses.getFirst().get();
+            assertThat(first).hasSize(1);
+            assertThat(responses.getLast().get()).containsExactlyElementsOf(first);
+        }
+        assertStock(item, 9);
+        book(null, null, key, List.of(item, item)).expectStatus().isEqualTo(409)
+                .expectBody().jsonPath("$.code").isEqualTo("CHECKOUT_REQUEST_KEY_CONFLICT");
+        assertStock(item, 9);
+        assertThat(ids(book(null, null, UUID.randomUUID(), List.of(item)))).hasSize(1);
+        assertStock(item, 8);
+    }
+
+    @Test
+    void rejectsStaleQuoteAndRetainsSuccessAcrossPromoChanges() {
+        var item = product(seller, 1000f, Currency.RUB);
+        var products = List.of(item);
+        var promo = create("500", "100");
+        UUID key = UUID.randomUUID();
+        String original = quote(promo.code(), products);
+        book(promo.code(), null, key, products).expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.code").isEqualTo("CHECKOUT_QUOTE_REQUIRED");
+        book(promo.code(), original, null, products).expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.code").isEqualTo("CHECKOUT_REQUEST_KEY_REQUIRED");
+        item.setPrice(1500f);
+        productRepository.save(item).block();
+        book(promo.code(), original, key, products).expectStatus().isEqualTo(409)
+                .expectBody().jsonPath("$.code").isEqualTo("CHECKOUT_QUOTE_STALE");
+        assertStock(item, 10);
+
+        String current = quote(promo.code(), products);
+        var accepted = ids(book(promo.code(), current, key, products));
+        assertThat(orders.findById(accepted.getFirst()).block().getGoodsAmount()).isEqualByComparingTo("1400");
+        setStatus(promo.id(), false).expectStatus().isOk();
+        assertThat(ids(book(promo.code(), current, key, products))).containsExactlyElementsOf(accepted);
+        assertStock(item, 9);
+    }
+
+    @Test
+    void ordinaryQuoteDetectsPriceChangesWithoutAffectingOldClients() {
+        var item = product(seller, 1000f, Currency.RUB);
+        var products = List.of(item);
+        String current = quote(null, products);
+        item.setPrice(1500f);
+        productRepository.save(item).block();
+        book(null, current, UUID.randomUUID(), products).expectStatus().isEqualTo(409)
+                .expectBody().jsonPath("$.code").isEqualTo("CHECKOUT_QUOTE_STALE");
+        assertStock(item, 10);
+        assertThat(ids(book(null, products))).hasSize(1);
+        assertStock(item, 9);
+    }
+
+    @Test
+    void cancellationChecksThresholdAndCancelsOnlyTheConfirmedPromoGroup() {
+        var first = product(seller, 800f, Currency.RUB);
+        var second = product(seller, 200f, Currency.RUB);
+        var third = product(seller, 100f, Currency.RUB);
+        var unrelated = product(party(ParticipantRole.USER), 300f, Currency.RUB);
+        var promo = create("1000", "100");
+        var booked = ids(book(promo.code(), List.of(first, second, third, unrelated)));
+        var anotherCheckout = ids(book(promo.code(), List.of(first, second, third)));
+        var group = orders.findById(booked.getFirst()).block().getPromoCheckoutId();
+        assertThat(group).isNotNull().isNotEqualTo(orders.findById(anotherCheckout.getFirst()).block().getPromoCheckoutId());
+
+        cancel(booked.get(2), false).expectStatus().isOk();
+        cancel(booked.get(1), false).expectStatus().isEqualTo(409).expectBody()
+                .jsonPath("$.code").isEqualTo("ORDER_PROMO_GROUP_REQUIRED");
+        long caseId = client.post().uri("/order/" + booked.get(1) + "/cancellation-request?comment=Cancellation")
+                .headers(h -> h.setBearerAuth(buyerToken)).exchange().expectStatus().isOk()
+                .expectBody(Long.class).returnResult().getResponseBody();
+        cancel(booked.get(1), true).expectStatus().isEqualTo(409).expectBody()
+                .jsonPath("$.code").isEqualTo("ORDER_CASE_ALREADY_OPEN");
+        assertThat(orders.findById(booked.getFirst()).block().getStatus()).isEqualTo(OrderStatus.BOOKED);
+        assertStock(first, 8);
+        assertStock(second, 8);
+        client.post().uri("/admin/actions/order-cases/" + caseId + "/resolve?outcome=REJECTED&comment=Resolved")
+                .headers(h -> h.setBearerAuth(adminToken)).exchange().expectStatus().isOk();
+        cancel(booked.get(1), true).expectStatus().isOk();
+        for (Long id : booked.subList(0, 3)) {
+            assertThat(orders.findById(id).block().getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        }
+        assertThat(orders.findById(booked.getLast()).block().getStatus()).isEqualTo(OrderStatus.BOOKED);
+        assertThat(orders.findById(anotherCheckout.getFirst()).block().getStatus()).isEqualTo(OrderStatus.BOOKED);
+        assertStock(first, 9);
+        assertStock(second, 9);
+        assertStock(third, 9);
+    }
+
+    @Test
+    void ordinaryPrepaymentCoveringFullAmountAdvancesWithoutSecondReceipt() {
+        var product = product(seller, 1500f, Currency.RUB);
+        product.setAvailability(ProductAvailabilityType.PREORDER);
+        product.setPrepaymentAmount(product.getPrice());
+        productRepository.save(product).block();
+        long id = ids(book(null, List.of(product))).getFirst();
+        String sellerToken = token(seller);
+        setDelivery(id, sellerToken, BigDecimal.ZERO);
+        confirmBooking(id, sellerToken);
+        var proof = images.save(Image.builder().filename(UUID.randomUUID() + ".jpg").contentType("image/jpeg")
+                .tag(ImageTag.ORDER).status(ImageStatus.TEMPORARY).uploadedBy(buyer.getId()).build()).block();
+        client.post().uri("/order/" + id + "/payments/prepayment").headers(h -> h.setBearerAuth(buyerToken))
+                .bodyValue(new OrderPaymentRequest(orders.findById(id).block().getTermsVersion(), proof.getId(), null))
+                .exchange().expectStatus().isOk();
+        client.post().uri("/order/" + id + "/payments/review/approve").headers(h -> h.setBearerAuth(sellerToken))
+                .bodyValue(new OrderPaymentRequest(orders.findById(id).block().getTermsVersion(), null, null))
+                .exchange().expectStatus().isOk();
+        var order = orders.findById(id).block();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.ASSEMBLING);
+        assertThat(OrderTermsService.calculation(order).remainingAmount()).isZero();
+    }
+
+    @Test
+    void scheduledExpirationReturnsStaleReservationOnlyOnce() {
+        var product = product(seller, 800f, Currency.RUB);
+        var id = ids(book(null, List.of(product))).getFirst();
+        var disputedProduct = product(seller, 800f, Currency.RUB);
+        var promo = create("500", "100");
+        var withOpenCase = ids(book(promo.code(), List.of(disputedProduct))).getFirst();
+        client.post().uri("/order/" + withOpenCase + "/cancellation-request?comment=Cancellation")
+                .headers(h -> h.setBearerAuth(buyerToken)).exchange().expectStatus().isOk();
+        db.sql("UPDATE \"order\" SET created_at = current_timestamp - interval '25 hours' WHERE id = :id")
+                .bind("id", id).fetch().rowsUpdated().block();
+        db.sql("UPDATE \"order\" SET created_at = current_timestamp - interval '25 hours' WHERE id = :id")
+                .bind("id", withOpenCase).fetch().rowsUpdated().block();
+        assertStock(product, 9);
+        expiration.expireBookings().block();
+        expiration.expireBookings().block();
+        assertThat(orders.findById(id).block().getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        assertStock(product, 10);
+        assertThat(orders.findById(withOpenCase).block().getStatus()).isEqualTo(OrderStatus.BOOKED);
+        assertStock(disputedProduct, 9);
     }
 
     private void confirmBooking(long id, String sellerToken) {
@@ -289,15 +453,37 @@ class PromoCodeIntegrationTest extends IntegrationTest {
     }
 
     private WebTestClient.ResponseSpec book(String code, List<Product> products) {
+        return code == null ? book(null, null, null, products)
+                : book(code, quote(code, products), UUID.randomUUID(), products);
+    }
+
+    private String quote(String code, List<Product> products) {
+        return preview(code, products).expectStatus().isOk().expectBody(PreviewResponse.class)
+                .returnResult().getResponseBody().quote();
+    }
+
+    private List<Long> ids(WebTestClient.ResponseSpec response) {
+        return response.expectStatus().isOk().expectBodyList(Long.class).returnResult().getResponseBody();
+    }
+
+    private WebTestClient.ResponseSpec cancel(long id, boolean group) {
+        return client.post().uri("/order/" + id + "/CANCELLED").headers(h -> h.setBearerAuth(buyerToken))
+                .bodyValue(Map.of("comment", "Передумал", "cancelPromoGroup", group)).exchange();
+    }
+
+    private WebTestClient.ResponseSpec book(String code, String quote, UUID key, List<Product> products) {
         return client.post().uri(BOOK_PATH).headers(h -> {
             h.setBearerAuth(buyerToken);
             if (code != null) h.set(PromoCodeService.HEADER, code);
+            if (quote != null) h.set(CheckoutOptions.QUOTE_HEADER, quote);
+            if (key != null) h.set(CheckoutOptions.REQUEST_HEADER, key.toString());
         }).bodyValue(products.stream().map(p -> CreateOrderRequest.builder().productId(p.getId())
                 .count(1).deliveryCarrier("OZON").deliveryAddress("Москва").build()).toList()).exchange();
     }
 
     private void assertBookingError(String code, List<Product> products, int status, String error) {
-        book(code, products).expectStatus().isEqualTo(status).expectBody().jsonPath("$.code").isEqualTo(error);
+        book(code, null, UUID.randomUUID(), products).expectStatus().isEqualTo(status)
+                .expectBody().jsonPath("$.code").isEqualTo(error);
     }
 
     private WebTestClient.ResponseSpec setStatus(long id, boolean enabled) {

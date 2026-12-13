@@ -6,4 +6,5 @@ import lombok.Data;
 public class CloseOrderRequest {
     private String closureReason;
     private String comment;
+    private boolean cancelPromoGroup;
 }

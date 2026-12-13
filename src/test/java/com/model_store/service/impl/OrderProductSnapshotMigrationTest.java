@@ -18,6 +18,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OrderProductSnapshotMigrationTest {
 
     @Test
+    void upgradeAdvancesCoveredOrdersWhilePreservingUnknownAmountsAndOpenCases() throws Exception {
+        try (EmbeddedPostgres postgres = EmbeddedPostgres.start()) {
+            String url = "jdbc:postgresql://localhost:" + postgres.getPort() + "/postgres";
+            var flyway = Flyway.configure().dataSource(url, "postgres", "").locations("classpath:db/migration");
+            flyway.target(MigrationVersion.fromVersion("1.34")).load().migrate();
+            try (Connection connection = DriverManager.getConnection(url, "postgres", "")) {
+                long party = queryLong(connection, "INSERT INTO participant (login, password, status) "
+                        + "VALUES ('checkout-migration-party', 'password', 'ACTIVE') RETURNING id");
+                execute(connection, """
+                        INSERT INTO "order" (seller_id, customer_id, count, status, product_id, product_name,
+                            product_unit_price, product_currency, product_availability, goods_amount,
+                            delivery_amount, confirmed_paid_amount, terms_version, pricing_known)
+                        SELECT %1$d, %1$d, 1, 'AWAITING_PAYMENT', 123, v.name,
+                            100, 'RUB', 'PREORDER', 100, v.delivery, 100, 3, v.known
+                        FROM (VALUES ('Covered', 0, true), ('Unknown', NULL, true), ('Due', 50, true),
+                            ('Legacy', 0, false), ('OpenCase', 0, true)) AS v(name, delivery, known)
+                        """.formatted(party));
+                execute(connection, """
+                        INSERT INTO order_case (order_id, kind, state, opened_by, opening_comment, previous_order_status)
+                        SELECT id, 'CANCELLATION_REQUEST', 'OPEN', customer_id, 'Test', status
+                        FROM "order" WHERE product_name = 'OpenCase'
+                        """);
+            }
+            flyway.target(MigrationVersion.LATEST).load().migrate();
+            try (Connection connection = DriverManager.getConnection(url, "postgres", "")) {
+                assertThat(queryString(connection, """
+                        SELECT status::text || ':' || terms_version FROM "order" WHERE product_name = 'Covered'
+                        """)).isEqualTo("ASSEMBLING:4");
+                assertThat(queryLong(connection, """
+                        SELECT count(*) FROM "order" WHERE status = 'AWAITING_PAYMENT' AND terms_version = 3
+                        """)).isEqualTo(4);
+            }
+        }
+    }
+
+    @Test
     void upgradeBackfillsExistingOrderAndPreservesReviewAfterProductDeletion() throws Exception {
         try (EmbeddedPostgres postgres = EmbeddedPostgres.start()) {
             String url = "jdbc:postgresql://localhost:" + postgres.getPort() + "/postgres";

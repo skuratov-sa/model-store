@@ -11,6 +11,7 @@ import com.model_store.model.dto.PromoCodeDtos.PreviewRequest;
 import com.model_store.model.dto.PromoCodeDtos.PreviewResponse;
 import com.model_store.service.JwtService;
 import com.model_store.service.OrderService;
+import com.model_store.service.OrderService.CheckoutOptions;
 import com.model_store.service.impl.OrderCaseService;
 import com.model_store.service.impl.PromoCodeService;
 import com.model_store.repository.ParticipantRepository;
@@ -32,6 +33,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequiredArgsConstructor
@@ -76,9 +78,11 @@ public class OrderController {
     @PostMapping("/BOOKED")
     public Mono<List<Long>> createOrder(@RequestHeader("Authorization") String authorizationHeader,
                                       @RequestHeader(name = PromoCodeService.HEADER, required = false) String promoCode,
+                                      @RequestHeader(name = CheckoutOptions.QUOTE_HEADER, required = false) String quote,
+                                      @RequestHeader(name = CheckoutOptions.REQUEST_HEADER, required = false) UUID requestId,
                                       @RequestBody List<CreateOrderRequest> requests) {
         Long participantId = jwtService.getIdByAccessToken(authorizationHeader);
-        return orderService.createOrders(requests, participantId, promoCode);
+        return orderService.createOrders(requests, participantId, new CheckoutOptions(promoCode, quote, requestId));
     }
 
     @PostMapping("/promo/preview")

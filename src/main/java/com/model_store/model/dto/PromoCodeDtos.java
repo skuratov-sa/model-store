@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 
 public final class PromoCodeDtos {
     private PromoCodeDtos() {}
@@ -29,7 +30,7 @@ public final class PromoCodeDtos {
     public record PreviewResponse(String code, Long sellerId, Currency currency,
                                   @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal eligibleGoodsAmount,
                                   @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal discountAmount,
-                                  List<PreviewLine> items) {}
+                                  List<PreviewLine> items, String quote) {}
 
     public record PreviewLine(Long productId, int count, Currency currency,
                               @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal originalGoodsAmount,
@@ -38,5 +39,6 @@ public final class PromoCodeDtos {
 
     public record OrderSnapshot(String code,
                                 @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal originalGoodsAmount,
-                                @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal discountAmount) {}
+                                @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal discountAmount,
+                                UUID checkoutId) {}
 }

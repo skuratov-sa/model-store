@@ -10,6 +10,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.UUID;
 
 @Repository
 public interface OrderRepository extends ReactiveCrudRepository<Order, Long> {
@@ -49,6 +50,22 @@ public interface OrderRepository extends ReactiveCrudRepository<Order, Long> {
 
     @Query("SELECT * FROM \"order\" WHERE id = :orderId FOR UPDATE")
     Mono<Order> findByIdForUpdate(Long orderId);
+
+    @Query("""
+            SELECT promo_checkout_id FROM "order"
+            WHERE id = :orderId AND promo_checkout_id IS NOT NULL
+            """)
+    Mono<UUID> findPromoCheckoutId(Long orderId);
+
+    @Query("""
+            SELECT o.* FROM "order" o
+            WHERE o.promo_checkout_id = :checkoutId AND o.status NOT IN ('CANCELLED', 'FAILED')
+              AND NOT (o.status = 'DISPUTED' AND EXISTS (
+                    SELECT 1 FROM order_case c
+                    WHERE c.order_id = o.id AND c.state = 'OPEN' AND c.kind = 'PAYMENT_APPEAL'))
+            ORDER BY o.id FOR UPDATE OF o
+            """)
+    Flux<Order> lockActivePromoCheckout(UUID checkoutId);
 
     @Query("SELECT EXISTS (SELECT 1 FROM \"order\" WHERE product_id = :productId AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED'))")
     Mono<Boolean> existsActiveOrderForProduct(Long productId);

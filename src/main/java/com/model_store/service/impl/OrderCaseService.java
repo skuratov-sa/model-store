@@ -8,7 +8,6 @@ import com.model_store.model.constant.ImageTag;
 import com.model_store.model.constant.OrderStatus;
 import com.model_store.model.constant.OrderCaseOutcome;
 import com.model_store.model.constant.OrderCaseState;
-import com.model_store.model.constant.ProductAvailabilityType;
 import com.model_store.model.constant.ParticipantRole;
 import com.model_store.model.dto.OrderCaseDetail;
 import com.model_store.model.dto.OrderCaseSummary;
@@ -17,7 +16,6 @@ import com.model_store.repository.OrderCaseRepository;
 import com.model_store.repository.OrderRepository;
 import com.model_store.repository.ParticipantRepository;
 import com.model_store.service.ImageService;
-import com.model_store.service.ProductService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Service;
@@ -51,7 +49,9 @@ public class OrderCaseService {
         requireComment(comment);
         return requirePartyForUpdate(orderId, participantId)
                 .flatMap(order -> ensureNoOpenCase(orderId).thenReturn(order))
-                .filter(order -> PAID.contains(order.getStatus()) && order.getImagePaymentProofId() != null)
+                .filter(order -> PAID.contains(order.getStatus()) && (order.getImagePaymentProofId() != null
+                        || (Set.of(OrderStatus.ASSEMBLING, OrderStatus.ON_THE_WAY).contains(order.getStatus())
+                            && OrderTermsService.isFreeOrder(order))))
                 .switchIfEmpty(invalidTransition())
                 .flatMap(order -> transition(order, OrderStatus.DISPUTED, comment)
                         .then(createCase(order, "DISPUTE", participantId, comment, imageIds)));
@@ -62,11 +62,22 @@ public class OrderCaseService {
         requireComment(comment);
         return requirePartyForUpdate(orderId, participantId)
                 .flatMap(order -> ensureNoOpenCase(orderId).thenReturn(order))
-                .filter(order -> (order.getConfirmedPaidAmount() != null && order.getConfirmedPaidAmount().signum() > 0 && PAID.contains(order.getStatus())) || (order.getImagePaymentProofId() == null && UNPAID.contains(order.getStatus())
-                        && (!OrderTermsService.expectsPrepayment(order)
-                            || order.getStatus() == OrderStatus.AWAITING_PREPAYMENT)))
+                .filter(OrderCaseService::mayRequestCancellation)
                 .switchIfEmpty(invalidTransition())
                 .flatMap(order -> createCase(order, "CANCELLATION_REQUEST", participantId, comment, List.of()));
+    }
+
+    private static boolean mayRequestCancellation(Order order) {
+        OrderStatus status = order.getStatus();
+        if (status == OrderStatus.BOOKED && order.getPromoCheckoutId() != null
+                || status == OrderStatus.ASSEMBLING && OrderTermsService.isFreeOrder(order)) {
+            return true;
+        }
+        boolean paymentConfirmed = order.getConfirmedPaidAmount() != null
+                && order.getConfirmedPaidAmount().signum() > 0;
+        return paymentConfirmed && PAID.contains(status)
+                || order.getImagePaymentProofId() == null && UNPAID.contains(status)
+                && (!OrderTermsService.expectsPrepayment(order) || status == OrderStatus.AWAITING_PREPAYMENT);
     }
 
     @Transactional
@@ -143,7 +154,12 @@ public class OrderCaseService {
                 case SELLER -> OrderStatus.COMPLETED;
                 default -> throw new IllegalStateException("Непроверенный исход спора");
             };
-            return transition(order, OrderStatus.DISPUTED, target, comment);
+            Mono<Void> transition = transition(order, OrderStatus.DISPUTED, target, comment);
+            if (outcome == OrderCaseOutcome.BUYER && c.getPreviousOrderStatus() == OrderStatus.ASSEMBLING
+                    && OrderTermsService.isFreeOrder(order)) {
+                return transition.then(stockRestoration.restore(order));
+            }
+            return transition;
         }
         if ("PAYMENT_APPEAL".equals(c.getKind())) {
             if (outcome != OrderCaseOutcome.BUYER && outcome != OrderCaseOutcome.SELLER)
@@ -152,7 +168,10 @@ public class OrderCaseService {
             return transition(order, OrderStatus.DISPUTED, OrderStatus.CANCELLED, comment);
         }
         if ("CANCELLATION_REQUEST".equals(c.getKind())) {
-            if (outcome == OrderCaseOutcome.REJECTED) return Mono.empty();
+            if (outcome == OrderCaseOutcome.REJECTED) {
+                return order.getStatus() == OrderStatus.AWAITING_PAYMENT && OrderTermsService.isFullyCovered(order)
+                        ? transition(order, OrderStatus.ASSEMBLING, comment) : Mono.empty();
+            }
             if (outcome != OrderCaseOutcome.CANCELLED) return invalidOutcome();
             if (order.getStatus() != c.getPreviousOrderStatus()) return invalidTransition();
             return transition(order, OrderStatus.CANCELLED, comment)

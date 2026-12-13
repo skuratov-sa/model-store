@@ -12,11 +12,17 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.UUID;
 
 public interface OrderService {
     Mono<List<Long>> createOrders(List<CreateOrderRequest> request, Long participantId);
 
-    Mono<List<Long>> createOrders(List<CreateOrderRequest> request, Long participantId, String promoCode);
+    Mono<List<Long>> createOrders(List<CreateOrderRequest> request, Long participantId, CheckoutOptions options);
+
+    record CheckoutOptions(String promoCode, String quote, UUID requestId) {
+        public static final String QUOTE_HEADER = "X-Checkout-Quote";
+        public static final String REQUEST_HEADER = "Idempotency-Key";
+    }
 
     Mono<PreviewResponse> previewPromotion(PreviewRequest request, Long participantId);
 
